@@ -6,8 +6,13 @@
 
   // ---------- daty (arytmetyka w UTC = bez przesunięć czasu letniego, jak LocalDateTime) ----------
   const D = {
-    ms(s) { const [y, m, d] = s.slice(0, 10).split('-').map(Number); const t = s.length > 10 ? s.slice(11, 16).split(':').map(Number) : [0, 0]; return Date.UTC(y, m - 1, d, t[0], t[1]); },
-    min(a, b) { return Math.round((D.ms(b) - D.ms(a)) / 60000); },          // minuty od a do b
+    ms(s) {
+      const [y, m, d] = s.slice(0, 10).split('-').map(Number);
+      const t = s.length > 10 ? s.slice(11).split(':') : [];
+      const sekundy = t.length > 2 ? Number(t[2]) : 0;
+      return Date.UTC(y, m - 1, d, Number(t[0] || 0), Number(t[1] || 0), Math.floor(sekundy), Math.floor((sekundy % 1) * 1000));
+    },
+    min(a, b) { return Math.trunc((D.ms(b) - D.ms(a)) / 60000); },          // Kotlin Duration.toMinutes: sekundy nie zaokrąglają minuty
     dzienTyg(s) { const w = new Date(D.ms(s)).getUTCDay(); return w === 0 ? 7 : w; }, // 1 = pon … 7 = nd
     dodaj(s, dni) { return new Date(D.ms(s) + dni * 86400000).toISOString().slice(0, 10); },
     dodajMin(s, m) { return new Date(D.ms(s) + m * 60000).toISOString().slice(0, 16); },
@@ -55,7 +60,8 @@
     const x = Object.assign({}, PROFIL_DOMYSLNY, p || {});
     if (!(x.godzinyUmowneTydzien >= 0 && x.godzinyUmowneTydzien <= 80)) throw new Error('Godziny umowne poza zakresem');
     if (x.limitUstawowyTydzien !== 45 && x.limitUstawowyTydzien !== 50) throw new Error('Limit ustawowy to 45 albo 50 h');
-    if (!(x.dniUrlopu >= 20 && x.dniUrlopu <= 60)) throw new Error('Ustawowo min. 20 dni urlopu (OR 329a)');
+    if (!Number.isInteger(x.dniRoboczeTydzien) || x.dniRoboczeTydzien < 1 || x.dniRoboczeTydzien > 7) throw new Error('Liczba dni roboczych poza zakresem');
+    if (!Number.isInteger(x.dniUrlopu) || !(x.dniUrlopu >= 20 && x.dniUrlopu <= 60)) throw new Error('Ustawowo min. 20 dni urlopu (OR 329a)');
     x.doplataUrlopowaProc = x.dniUrlopu * 100 / (5 * 52 - x.dniUrlopu);
     x.trzynastkaProc = x.trzynastka ? 100 / 12 : 0;
     x.doplataNocEfektywna = Math.max(25, x.doplataNocProc);
@@ -157,10 +163,22 @@
       }
       return suma;
     },
+    czyDzienRoboczy(d, p) { return D.dzienTyg(d) <= p.dniRoboczeTydzien; },
+    /** Święta w dni robocze bez wpisu – zaliczane automatycznie (jak Kalkulator.swietaBezWpisu w Kotlinie). */
+    swietaBezWpisu(wpisy, p) {
+      if (!wpisy.length) return [];
+      const daty = new Set(wpisy.map(w => w.data)), ostatni = [...daty].sort().pop(), wynik = [], pony = new Set();
+      daty.forEach(d => pony.add(D.dodaj(d, 1 - D.dzienTyg(d))));
+      pony.forEach(pon => { for (let i = 0; i < 7; i++) { const d = D.dodaj(pon, i);
+        if (!daty.has(d) && d <= ostatni && K.czyDzienRoboczy(d, p) && Swieta.czySwieto(d, p.kanton))
+          wynik.push({ data: d, rodzaj: 'SWIETO', minutyPracy: 0, minutyZaliczone: Math.round(p.godzinyDzienne * 60), minutyPrzerw: 0, minimalnaPrzerwa: 0, minutyNocne: 0, niedziela: false, swieto: true, ostrzezenia: [], minutyPodrozy: 0 }); } });
+      return wynik.sort((a, b) => D.ms(a.data) - D.ms(b.data));
+    },
     dzien(w, p) {
       const o = [], swieto = Swieta.czySwieto(w.data, p.kanton), niedziela = D.dzienTyg(w.data) === 7;
       if (w.rodzaj !== 'PRACA' || !w.praca) {
-        const zal = RODZAJE[w.rodzaj].zaliczany ? Math.round(p.godzinyDzienne * 60) : 0;
+        // Nieobecność zalicza się tylko w dniu roboczym (urlop/święto w sobotę lub niedzielę nie dodaje godzin).
+        const zal = RODZAJE[w.rodzaj].zaliczany && K.czyDzienRoboczy(w.data, p) ? Math.round(p.godzinyDzienne * 60) : 0;
         return { data: w.data, rodzaj: w.rodzaj, minutyPracy: 0, minutyZaliczone: zal, minutyPrzerw: 0, minimalnaPrzerwa: 0, minutyNocne: 0, niedziela, swieto, ostrzezenia: [], minutyPodrozy: 0 };
       }
       const brutto = minOdc(w.praca), przerwy = (w.przerwy || []).reduce((s, x) => s + minOdc(x), 0);
@@ -183,10 +201,13 @@
       return { data: w.data, rodzaj: w.rodzaj, minutyPracy: praca + podroz, minutyZaliczone: praca + podroz, minutyPrzerw: przerwy, minimalnaPrzerwa: minP, minutyNocne: Math.max(0, noc), niedziela, swieto, ostrzezenia: o, minutyPodrozy: podroz };
     },
     ostrzezeniaOdpoczynku(wpisy) {
-      const p = wpisy.filter(w => w.praca).sort((a, b) => D.ms(a.praca.start) - D.ms(b.praca.start)), o = [];
+      // ArG 15a ust. 2: raz w tygodniu wolno skrócić do 8 h (jak w Kotlinie).
+      const p = wpisy.filter(w => w.praca).sort((a, b) => D.ms(a.praca.start) - D.ms(b.praca.start)), o = [], skr = new Set();
       for (let i = 1; i < p.length; i++) {
-        const h = D.min(p[i - 1].praca.koniec, p[i].praca.start) / 60;
-        if (h >= 0 && h < 11) o.push(ostrz(p[i].data,
+        const h = D.min(p[i - 1].praca.koniec, p[i].praca.start) / 60, [ry, nr] = D.iso(p[i].data), tk = ry * 100 + nr;
+        let nar = false;
+        if (h >= 0 && h < 8) nar = true; else if (h >= 8 && h < 11) { nar = skr.has(tk); skr.add(tk); }
+        if (nar) o.push(ostrz(p[i].data,
           `Odpoczynek tylko ${f1(h)} h – wymagane min. 11 h (ArG art. 15a)`, `Ruhezeit nur ${f1(h)} Std. – mindestens 11 Std. (Art. 15a ArG)`,
           `Rest period only ${f1(h)} h – at least 11 h required (ArG Art. 15a)`, `Riposo solo ${f1(h)} h – minimo 11 h (art. 15a LL)`));
       }
@@ -199,7 +220,7 @@
         ueberzeit: Math.max(0, razem - p.limitUstawowyTydzien), dni: [...dni].sort((a, b) => D.ms(a.data) - D.ms(b.data)) };
     },
     okres(wpisy, p, ueberzeitWczesniej = 0) {
-      const dni = wpisy.map(w => K.dzien(w, p)), grupy = new Map();
+      const dni = wpisy.map(w => K.dzien(w, p)).concat(K.swietaBezWpisu(wpisy, p)), grupy = new Map();
       dni.forEach(d => { const [r, n] = D.iso(d.data), k = r * 100 + n; if (!grupy.has(k)) grupy.set(k, []); grupy.get(k).push(d); });
       const tygodnie = [...grupy.keys()].sort((a, b) => a - b).map(k => K.tydzien(grupy.get(k), p));
       let os = dni.flatMap(d => d.ostrzezenia).concat(K.ostrzezeniaOdpoczynku(wpisy));
@@ -215,6 +236,8 @@
       const ndH = prace.filter(d => d.niedziela && !(d.swieto && swW)).reduce((s, d) => s + d.minutyPracy, 0) / 60;
       const ust = tygodnie.reduce((s, t) => s + t.ueberstunden, 0), podst = tygodnie.reduce((s, t) => s + t.godzinyPodstawowe, 0);
       const zalNie = dni.filter(d => d.rodzaj !== 'PRACA').reduce((s, d) => s + d.minutyZaliczone, 0) / 60;
+      const swPl = dni.filter(d => d.rodzaj === 'SWIETO').reduce((s, d) => s + d.minutyZaliczone, 0) / 60;
+      const chorH = dni.filter(d => d.rodzaj === 'CHOROBA' || d.rodzaj === 'WYPADEK').reduce((s, d) => s + d.minutyZaliczone, 0) / 60;
       const podstPraca = Math.max(0, podst - zalNie), doplUst = p.nadgodzinyRoczneLgav ? 0 : p.doplataUeberstundenProc;
       const placa = podstPraca * r + ust * r * (1 + doplUst / 100) + ueberzeit * r * (1 + p.doplataUeberzeitEfektywna / 100);
       const delg = wpisy.filter(w => K.czyDelegacja(w, p)).length;
@@ -223,16 +246,23 @@
         kwotaPodstawowa: podstPraca * r, kwotaUeberstunden: ust * r * (1 + doplUst / 100), kwotaUeberzeit: ueberzeit * r * (1 + p.doplataUeberzeitEfektywna / 100),
         kwotaDoplatNoc: nocH * r * p.doplataNocEfektywna / 100, kwotaDoplatNiedziela: ndH * r * p.doplataNiedzielaEfektywna / 100, kwotaDoplatSwieto: swH * r * p.doplataSwietoEfektywna / 100,
         ostrzezenia: os.sort((a, b) => D.ms(a.data) - D.ms(b.data)),
-        kwotaUrlopowa: placa * p.doplataUrlopowaProc / 100, kwotaTrzynastka: podstPraca * r * p.trzynastkaProc / 100,
-        dniDelegacji: delg, kwotaDiet: delg * p.dietaDzienna };
+        kwotaUrlopowa: placa * p.doplataUrlopowaProc / 100, kwotaTrzynastka: (podstPraca + swPl) * r * p.trzynastkaProc / 100,
+        dniDelegacji: delg, kwotaDiet: delg * p.dietaDzienna,
+        // LGAV art. 30: płatne święta; art. 48–49 / UVG: choroba i wypadek 80 % (jak w Kotlinie).
+        godzinySwiatPlatnych: swPl, kwotaSwieta: swPl * r, godzinyChorobyWypadku: chorH, kwotaChorobaWypadek: chorH * r * 0.8 };
       w.kwotaZaGodziny = w.kwotaPodstawowa + w.kwotaUeberstunden + w.kwotaUeberzeit + w.kwotaDoplatNoc + w.kwotaDoplatNiedziela + w.kwotaDoplatSwieto;
-      w.kwotaRazem = w.kwotaZaGodziny + w.kwotaUrlopowa + w.kwotaTrzynastka;
+      w.kwotaRazem = w.kwotaZaGodziny + w.kwotaUrlopowa + w.kwotaTrzynastka + w.kwotaSwieta + w.kwotaChorobaWypadek;
       return w;
     },
     rok(wszystkie, rok, p, doDnia = rok + '-12-31') {
       const w = wszystkie.filter(x => D.iso(x.data)[0] === rok && D.ms(x.data) <= D.ms(doDnia));
       if (!w.length) return { rok, saldo: 0, ueberstunden: 0, bezDoplaty: 0, zDoplata: 0, kwotaDoplaty: 0, ueberzeit: 0 };
-      const t = K.okres(w, p).tygodnie, saldo = t.reduce((s, x) => s + Math.min(x.godzinyRazem, p.limitUstawowyTydzien) - p.godzinyUmowneTydzien, 0);
+      // Niepełny tydzień (bieżący do doDnia albo pierwszy tydzień pracy) ma proporcjonalnie mniejsze Soll (jak w Kotlinie).
+      const t = K.okres(w, p).tygodnie, pierwszy = t.flatMap(x => x.dni.map(d => d.data)).sort()[0], saldo = t.reduce((s, x) => {
+        const pon = D.dodaj(x.dni[0].data, 1 - D.dzienTyg(x.dni[0].data));
+        let dniSoll = 0; for (let i = 0; i < 7; i++) { const d = D.dodaj(pon, i); if (d >= pierwszy && d <= doDnia && K.czyDzienRoboczy(d, p)) dniSoll++; }
+        return s + Math.min(x.godzinyRazem, p.limitUstawowyTydzien) - Math.min(p.godzinyUmowneTydzien, dniSoll * p.godzinyDzienne);
+      }, 0);
       const ust = Math.max(0, saldo), bez = Math.min(ust, p.limitWyplatyBezDoplaty), z = Math.max(0, ust - p.limitWyplatyBezDoplaty);
       return { rok, saldo, ueberstunden: ust, bezDoplaty: bez, zDoplata: z, kwotaDoplaty: z * p.stawkaGodzinowa * p.doplataUeberstundenProc / 100, ueberzeit: t.reduce((s, x) => s + x.ueberzeit, 0) };
     },

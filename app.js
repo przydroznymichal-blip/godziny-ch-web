@@ -5,17 +5,40 @@
   const { D, RODZAJE, MIEJSCA, profil: mkProfil, wpis: mkWpis, Swieta, Geo, Kalkulator: K } = window.GodzinyCH;
 
   // ---------- język ----------
-  const LS = window.localStorage;
+  const LS = (() => {
+    try { return window.localStorage; }
+    catch (_) { return { getItem: () => null, setItem: () => { throw new Error('Local storage is unavailable'); }, removeItem: () => {} }; }
+  })();
   const ls = { get(k, d) { try { const v = LS.getItem('gch_' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
     set(k, v) { try { LS.setItem('gch_' + k, JSON.stringify(v)); return true; } catch (e) { alert('Storage error: ' + e.message); return false; } } };
-  let j = ls.get('jezyk', null) || (['pl', 'de', 'en', 'it'].includes((navigator.language || 'en').slice(0, 2)) ? navigator.language.slice(0, 2) : 'en');
-  const t = (pl, de, en, it) => ({ pl, de, en, it })[j];
+  const LANGUAGES = ['pl', 'de', 'en', 'it', 'ru'];
+  const browserLanguage = (navigator.language || 'en').slice(0, 2).toLowerCase();
+  let j = ls.get('jezyk', null) || (LANGUAGES.includes(browserLanguage) ? browserLanguage : 'en');
+  if (!LANGUAGES.includes(j)) j = 'en';
+  const wzoryRu = [
+    [/^Required break: at least (.+?) min \(ArG 15\)$/, 'Обязательный перерыв: не менее {1} мин (ArG 15)'],
+    [/^Regular \(up to (.+?) h\/week\)$/, 'Обычные (до {1} ч/нед.)'],
+    [/^(.+?) days loaded$/, 'Загружено дней: {1}'],
+    [/^Break too short: (.+?) min, at least (.+?) min required \(ArG Art\. 15\)$/, 'Перерыв слишком короткий: {1} мин, требуется не менее {2} мин (ArG ст. 15)'],
+  ];
+  const poRosyjsku = en => {
+    if (window.GodzinyRu && window.GodzinyRu[en]) return window.GodzinyRu[en];
+    for (const [rx, wzor] of wzoryRu) {
+      const match = en.match(rx);
+      if (match) return wzor.replace(/\{(\d+)\}/g, (_, n) => match[Number(n)] || '');
+    }
+    return en;
+  };
+  const t = (pl, de, en, it) => j === 'ru' ? poRosyjsku(en) : ({ pl, de, en, it })[j];
+  Object.values(RODZAJE).forEach(x => { x.ru = poRosyjsku(x.en); });
+  Object.values(MIEJSCA).forEach(x => { x.ru = poRosyjsku(x.en); });
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-  const DNI = { pl: ['pon', 'wt', 'śr', 'czw', 'pt', 'sob', 'nd'], de: ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'], en: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], it: ['lun', 'mar', 'mer', 'gio', 'ven', 'sab', 'dom'] };
+  const DNI = { pl: ['pon', 'wt', 'śr', 'czw', 'pt', 'sob', 'nd'], de: ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'], en: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], it: ['lun', 'mar', 'mer', 'gio', 'ven', 'sab', 'dom'], ru: ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'] };
   const MIES = { pl: ['Styczeń', 'Luty', 'Marzec', 'Kwiecień', 'Maj', 'Czerwiec', 'Lipiec', 'Sierpień', 'Wrzesień', 'Październik', 'Listopad', 'Grudzień'],
     de: ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'],
     en: ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'],
-    it: ['Gennaio', 'Febbraio', 'Marzo', 'Aprile', 'Maggio', 'Giugno', 'Luglio', 'Agosto', 'Settembre', 'Ottobre', 'Novembre', 'Dicembre'] };
+    it: ['Gennaio', 'Febbraio', 'Marzo', 'Aprile', 'Maggio', 'Giugno', 'Luglio', 'Agosto', 'Settembre', 'Ottobre', 'Novembre', 'Dicembre'],
+    ru: ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'] };
   const dzienTyg = (d, jj = j) => DNI[jj][D.dzienTyg(d) - 1];
   const dmy = d => d.slice(8, 10) + '.' + d.slice(5, 7) + '.' + d.slice(0, 4);
   const hm = m => Math.floor(m / 60) + ':' + String(Math.abs(m % 60)).padStart(2, '0');
@@ -42,11 +65,12 @@
   const M = {
     wpisy() {
       const surowe = ls.get('wpisy', []);
+      if (!Array.isArray(surowe)) { ls.set('wpisy_kopia_bledne', surowe); return []; }
       const ok = []; surowe.forEach(o => { try { ok.push(wpisZJson(o)); } catch (e) { } });
       if (ok.length < surowe.length) ls.set('wpisy_kopia_bledne', surowe);
-      return ok.sort((a, b) => a.data < b.data ? -1 : 1);
+      return ok.sort((a, b) => a.data < b.data ? -1 : a.data > b.data ? 1 : 0);
     },
-    zapiszWpisy(w) { ls.set('wpisy', [...w].sort((a, b) => a.data < b.data ? -1 : 1).map(wpisDoJson)); },
+    zapiszWpisy(w) { ls.set('wpisy', [...w].sort((a, b) => a.data < b.data ? -1 : a.data > b.data ? 1 : 0).map(wpisDoJson)); },
     dodaj(w) { M.zapiszWpisy(M.wpisy().filter(x => x.data !== w.data).concat([w])); },
     usun(d) { M.zapiszWpisy(M.wpisy().filter(x => x.data !== d)); },
     profilJson() { return ls.get('profil', null); },
@@ -108,7 +132,7 @@
 
   // ---------- raport tekstowy (port Raport.kt) ----------
   function raport(r, p, rok, mies, wpisy, uzWcz) {
-    const b = (de, pl, en, it) => j === 'de' ? de : de + ' / ' + ({ pl, en, it })[j];
+    const b = (de, pl, en, it) => j === 'de' ? de : de + ' / ' + (j === 'ru' ? poRosyjsku(en) : ({ pl, en, it })[j]);
     const lab = (de, pl, en, it, s = 42) => (b(de, pl, en, it) + ':').padEnd(s);
     const L = [], f2 = x => x.toFixed(2);
     L.push(b('ARBEITSZEITRAPPORT', 'RAPORT GODZIN PRACY', 'WORKING TIME REPORT', 'RAPPORTO ORE DI LAVORO'));
@@ -117,7 +141,7 @@
     L.push('', 'Datum       Tag  Beginn Ende  Pause  Arbeit  Art');
     const dni = new Set(r.tygodnie.flatMap(x => x.dni.map(d => d.data)));
     wpisy.filter(w => dni.has(w.data)).forEach(w => {
-      const d = K.dzien(w, p), rodz = j === 'de' ? RODZAJE[w.rodzaj].de : RODZAJE[w.rodzaj].de + '/' + RODZAJE[w.rodzaj][j];
+      const d = K.dzien(w, p), rodz = j === 'de' ? RODZAJE[w.rodzaj].de : RODZAJE[w.rodzaj].de + '/' + (j === 'ru' ? poRosyjsku(RODZAJE[w.rodzaj].en) : RODZAJE[w.rodzaj][j]);
       L.push(`${dmy(w.data)}  ${dzienTyg(w.data, 'de')}   ${w.praca ? godz(w.praca.start) : '  -  '}  ${w.praca ? godz(w.praca.koniec) : '  -  '}  ${String(d.minutyPrzerw).padStart(3)}'  ${(d.minutyZaliczone / 60).toFixed(2).padStart(5)}   ${rodz}` +
         (w.nazwaMiejsca ? ' – ' + w.nazwaMiejsca : '') + (K.czyDelegacja(w, p) ? ' [auswärts' + (w.kmOdWarsztatu != null ? ' ' + (w.kmOdWarsztatu * p.wspolczynnikDrogi).toFixed(0) + ' km' : '') + ']' : ''));
     });
@@ -158,6 +182,7 @@
   // ---------- interfejs ----------
   const $ = s => document.querySelector(s);
   let zakladka = ls.get('zakladka', 0), ym = [new Date().getFullYear(), new Date().getMonth() + 1], komunikat = '', wyplacono = '';
+  if (!Number.isInteger(zakladka) || zakladka < 0 || zakladka > 3) zakladka = 0;
   function render() {
     document.documentElement.lang = j;
     const tabs = [['⏱', t('Dziś', 'Heute', 'Today', 'Oggi')], ['📋', t('Dziennik', 'Journal', 'Log', 'Diario')], ['📅', t('Miesiąc', 'Monat', 'Month', 'Mese')], ['⚙︎', t('Umowa', 'Vertrag', 'Contract', 'Contratto')]];
@@ -173,7 +198,7 @@
   // ----- DZIŚ -----
   let miejsceWybor = 'BUDOWA';
   function ekranDzis() {
-    const p = M.profil(), s = M.sesja(), dz = D.dzis(), sw = Swieta.nazwa(dz, p.kanton, j);
+    const p = M.profil(), s = M.sesja(), dz = D.dzis(), sw = j === 'ru' ? poRosyjsku(Swieta.nazwa(dz, p.kanton, 'en')) : Swieta.nazwa(dz, p.kanton, j);
     let x = `<p class="c duzy">${dmy(dz)} (${dzienTyg(dz)})</p>` + (sw ? `<p class="c czer">${t('Dziś święto: ', 'Heute Feiertag: ', 'Public holiday today: ', 'Oggi è festivo: ')}${esc(sw)}</p>` : '');
     if (!s) {
       x += `<div class="chipy">${Object.keys(MIEJSCA).map(k => `<button class="chip ${k === miejsceWybor ? 'wyb' : ''}" data-a="miejsce" data-v="${k}">${MIEJSCA[k][j]}</button>`).join('')}</div>
@@ -313,7 +338,7 @@
   function ekranUmowa() {
     const p = M.profil(), P = (id, et, v, opis = '') => `<label>${et}<input id="${id}" inputmode="decimal" value="${v}"></label>${opis ? `<p class="maly szary">${opis}</p>` : ''}`;
     const ust = t('ustawowo min.', 'gesetzlich mind.', 'legal minimum', 'minimo legale');
-    return `<b>🌐 ${t('Język', 'Sprache', 'Language', 'Lingua')}</b><div class="chipy">${[['pl', 'Polski'], ['de', 'Deutsch'], ['en', 'English'], ['it', 'Italiano']].map(([k, n]) => `<button class="chip ${k === j ? 'wyb' : ''}" data-a="jezyk" data-v="${k}">${n}</button>`).join('')}</div><hr>
+    return `<b>🌐 ${t('Język', 'Sprache', 'Language', 'Lingua')}</b><div class="chipy">${[['pl', 'Polski'], ['de', 'Deutsch'], ['en', 'English'], ['it', 'Italiano'], ['ru', 'Русский']].map(([k, n]) => `<button class="chip ${k === j ? 'wyb' : ''}" data-a="jezyk" data-v="${k}">${n}</button>`).join('')}</div><hr>
       <h2>${t('Dane z umowy o pracę', 'Angaben aus dem Arbeitsvertrag', 'Employment contract details', 'Dati del contratto di lavoro')}</h2>
       <label>${t('Nazwa profilu', 'Profilname', 'Profile name', 'Nome profilo')}<input id="pNazwa" value="${esc(p.nazwa)}"></label>
       ${P('pUmowa', t('Godziny w tygodniu wg umowy', 'Wochenstunden laut Vertrag', 'Weekly hours per contract', 'Ore settimanali da contratto'), p.godzinyUmowneTydzien, t('LGAV: 40 h (2086 h/rok) albo 41 h (2138 h/rok)', 'LGAV: 40 Std. (2086 Std./Jahr) oder 41 Std. (2138 Std./Jahr)', 'LGAV: 40 h (2,086 h/year) or 41 h (2,138 h/year)', 'CCL: 40 h (2086 h/anno) o 41 h (2138 h/anno)'))}
@@ -355,7 +380,7 @@
   // ---------- akcje ----------
   async function akcja(a, v) {
     const p = M.profil();
-    if (a === 'jezyk') { j = v; ls.set('jezyk', v); komunikat = ''; render(); }
+    if (a === 'jezyk') { if (!LANGUAGES.includes(v)) return; j = v; ls.set('jezyk', v); komunikat = ''; render(); }
     else if (a === 'miejsce') { miejsceWybor = v; render(); }
     else if (a === 'start') {
       if (M.sesja()) return;
