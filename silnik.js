@@ -49,7 +49,7 @@
   };
 
   const PROFIL_DOMYSLNY = {
-    nazwa: 'Metallbau LGAV, 41 h', godzinyUmowneTydzien: 41, dniRoboczeTydzien: 5, limitUstawowyTydzien: 50,
+    nazwa: 'Metallbau LGAV, 41 h', branza: 'METALL', progBezDoplatyTydzien: 0, godzinyUmowneTydzien: 41, dniRoboczeTydzien: 5, limitUstawowyTydzien: 50,
     stawkaGodzinowa: 0, doplataUeberstundenProc: 25, nadgodzinyRoczneLgav: true, limitWyplatyBezDoplaty: 100,
     doplataUeberzeitProc: 25, doplataNocProc: 50, doplataNiedzielaProc: 100, doplataSwietoProc: 100,
     dniUrlopu: 23, trzynastka: true, nocOd: 23, nocDo: 6, warsztat: null, progDelegacjiKm: 15, dietaDzienna: 18,
@@ -61,6 +61,7 @@
     if (!(x.godzinyUmowneTydzien >= 0 && x.godzinyUmowneTydzien <= 80)) throw new Error('Godziny umowne poza zakresem');
     if (x.limitUstawowyTydzien !== 45 && x.limitUstawowyTydzien !== 50) throw new Error('Limit ustawowy to 45 albo 50 h');
     if (!Number.isInteger(x.dniRoboczeTydzien) || x.dniRoboczeTydzien < 1 || x.dniRoboczeTydzien > 7) throw new Error('Liczba dni roboczych poza zakresem');
+    if (!(x.progBezDoplatyTydzien >= 0 && x.progBezDoplatyTydzien <= 20)) throw new Error('Próg bez dopłaty poza zakresem');
     if (!Number.isInteger(x.dniUrlopu) || !(x.dniUrlopu >= 20 && x.dniUrlopu <= 60)) throw new Error('Ustawowo min. 20 dni urlopu (OR 329a)');
     x.doplataUrlopowaProc = x.dniUrlopu * 100 / (5 * 52 - x.dniUrlopu);
     x.trzynastkaProc = x.trzynastka ? 100 / 12 : 0;
@@ -238,12 +239,15 @@
       const zalNie = dni.filter(d => d.rodzaj !== 'PRACA').reduce((s, d) => s + d.minutyZaliczone, 0) / 60;
       const swPl = dni.filter(d => d.rodzaj === 'SWIETO').reduce((s, d) => s + d.minutyZaliczone, 0) / 60;
       const chorH = dni.filter(d => d.rodzaj === 'CHOROBA' || d.rodzaj === 'WYPADEK').reduce((s, d) => s + d.minutyZaliczone, 0) / 60;
-      const podstPraca = Math.max(0, podst - zalNie), doplUst = p.nadgodzinyRoczneLgav ? 0 : p.doplataUeberstundenProc;
-      const placa = podstPraca * r + ust * r * (1 + doplUst / 100) + ueberzeit * r * (1 + p.doplataUeberzeitEfektywna / 100);
+      const podstPraca = Math.max(0, podst - zalNie);
+      // Rozliczenie tygodniowe: pierwsze progBezDoplatyTydzien h ponad umowę bez dopłaty (jak Kalkulator.kt).
+      const ustZD = p.nadgodzinyRoczneLgav ? 0 : tygodnie.reduce((s, t) => s + Math.max(0, t.ueberstunden - p.progBezDoplatyTydzien), 0);
+      const kwotaUst = ust * r + ustZD * r * p.doplataUeberstundenProc / 100;
+      const placa = podstPraca * r + kwotaUst + ueberzeit * r * (1 + p.doplataUeberzeitEfektywna / 100);
       const delg = wpisy.filter(w => K.czyDelegacja(w, p)).length;
       const w = { tygodnie, godzinyRazem: tygodnie.reduce((s, t) => s + t.godzinyRazem, 0), godzinyPodstawowe: podst, ueberstunden: ust, ueberzeit,
         godzinyNocne: nocH, godzinyNiedzielne: ndH, godzinySwiateczne: swH,
-        kwotaPodstawowa: podstPraca * r, kwotaUeberstunden: ust * r * (1 + doplUst / 100), kwotaUeberzeit: ueberzeit * r * (1 + p.doplataUeberzeitEfektywna / 100),
+        kwotaPodstawowa: podstPraca * r, kwotaUeberstunden: kwotaUst, kwotaUeberzeit: ueberzeit * r * (1 + p.doplataUeberzeitEfektywna / 100),
         kwotaDoplatNoc: nocH * r * p.doplataNocEfektywna / 100, kwotaDoplatNiedziela: ndH * r * p.doplataNiedzielaEfektywna / 100, kwotaDoplatSwieto: swH * r * p.doplataSwietoEfektywna / 100,
         ostrzezenia: os.sort((a, b) => D.ms(a.data) - D.ms(b.data)),
         kwotaUrlopowa: placa * p.doplataUrlopowaProc / 100, kwotaTrzynastka: (podstPraca + swPl) * r * p.trzynastkaProc / 100,
@@ -274,5 +278,48 @@
     },
   };
 
-  global.GodzinyCH = { D, J, RODZAJE, MIEJSCA, PROFIL_DOMYSLNY, profil, wpis, Swieta, Geo, Kalkulator: K };
+
+  // ---------- branże (jak Branza.kt; źródła: dane/gav/badanie_*.md) ----------
+  const BRANZE = {
+    BAU: { pl: 'Budownictwo', de: 'Bau', en: 'Construction', it: 'Edilizia', ru: 'Строительство',
+      opis: { pl: 'Budowy, beton, murarka, drogi, tunele (LMV)', de: 'Hoch-, Tief-, Strassen- und Tunnelbau (LMV)', en: 'Building, concrete, roads, tunnels (LMV)', it: 'Edilizia, calcestruzzo, strade, gallerie (CNM)', ru: 'Стройка, бетон, дороги, туннели (LMV)' },
+      zrodlo: 'LMV Bauhauptgewerbe 2026–2031 (art. 26–28, 31, 46, 50–51, 55–56)', urlop: w => (w < 20 || w >= 50) ? 30 : 25,
+      p: { godzinyUmowneTydzien: 40.5, limitUstawowyTydzien: 50, trzynastka: true, nadgodzinyRoczneLgav: true, limitWyplatyBezDoplaty: 100, progBezDoplatyTydzien: 0, doplataUeberstundenProc: 25, doplataNocProc: 50, doplataNiedzielaProc: 50, doplataSwietoProc: 50, dietaDzienna: 16 } },
+    METALL: { pl: 'Metal / ślusarstwo', de: 'Metallbau', en: 'Metalwork', it: 'Costruzioni metalliche', ru: 'Металлоконструкции',
+      opis: { pl: 'Konstrukcje stalowe, ślusarstwo, montaż metalu (LGAV)', de: 'Schlosserei, Metall- und Stahlbau (LGAV)', en: 'Steel and metal construction, locksmithing (LGAV)', it: 'Carpenteria metallica e acciaio (CCNL)', ru: 'Слесарные и металлоконструкции (LGAV)' },
+      zrodlo: 'LGAV Metallgewerbe 2024–2027 (art. 25, 28, 38, 40–42)', urlop: w => w < 20 ? 25 : w >= 60 ? 30 : w >= 50 ? 25 : 23,
+      p: { godzinyUmowneTydzien: 40 } },
+    GEBAEUDETECHNIK: { pl: 'Instalacje (hydraulika, ogrzewanie)', de: 'Gebäudetechnik', en: 'Plumbing & heating', it: 'Impiantistica', ru: 'Сантехника и отопление',
+      opis: { pl: 'Hydraulika, ogrzewanie, wentylacja, klimatyzacja (suissetec)', de: 'Sanitär, Heizung, Lüftung, Klima (suissetec)', en: 'Plumbing, heating, ventilation, air-con (suissetec)', it: 'Sanitari, riscaldamento, ventilazione (suissetec)', ru: 'Сантехника, отопление, вентиляция (suissetec)' },
+      zrodlo: 'GAV Gebäudetechnik 2025 (art. 25, 28, 29, 40, 43)', urlop: w => w <= 20 ? 27 : w < 50 ? 25 : w < 55 ? 27 : w <= 60 ? 28 : 30,
+      p: { godzinyUmowneTydzien: 40, limitUstawowyTydzien: 50, trzynastka: true, nadgodzinyRoczneLgav: false, progBezDoplatyTydzien: 5, doplataUeberstundenProc: 25, doplataNocProc: 50, doplataNiedzielaProc: 100, doplataSwietoProc: 100, dietaDzienna: 17 } },
+    ELEKTRO: { pl: 'Elektryka', de: 'Elektro', en: 'Electrical', it: 'Elettricità', ru: 'Электрика',
+      opis: { pl: 'Instalacje elektryczne i telekomunikacja (EIT)', de: 'Elektro- und Telekommunikations-Installation (EIT)', en: 'Electrical and telecom installation (EIT)', it: 'Installazioni elettriche e telecom (EIT)', ru: 'Электро- и телекоммуникационный монтаж (EIT)' },
+      zrodlo: 'GAV EIT.swiss 2026–2029 (art. 20–22, 25, 29)', urlop: w => w >= 50 ? 30 : 27,
+      p: { godzinyUmowneTydzien: 40, limitUstawowyTydzien: 50, trzynastka: true, nadgodzinyRoczneLgav: true, limitWyplatyBezDoplaty: 100, progBezDoplatyTydzien: 0, doplataUeberstundenProc: 25, doplataNocProc: 50, doplataNiedzielaProc: 100, doplataSwietoProc: 100, dietaDzienna: 18 } },
+    GASTRO: { pl: 'Gastronomia i hotele', de: 'Gastgewerbe', en: 'Hospitality', it: 'Ristorazione e alberghi', ru: 'Рестораны и отели',
+      opis: { pl: 'Restauracje, hotele, kawiarnie, catering (L-GAV)', de: 'Restaurants, Hotels, Cafés, Catering (L-GAV)', en: 'Restaurants, hotels, cafés, catering (L-GAV)', it: 'Ristoranti, alberghi, bar, catering (CCNL)', ru: 'Рестораны, отели, кафе, кейтеринг (L-GAV)' },
+      zrodlo: 'L-GAV Gastgewerbe (art. 15, 17, 18, 23)', urlop: () => 25,
+      p: { godzinyUmowneTydzien: 42, limitUstawowyTydzien: 50, trzynastka: true, nadgodzinyRoczneLgav: false, progBezDoplatyTydzien: 0, doplataUeberstundenProc: 25, doplataNocProc: 25, doplataNiedzielaProc: 50, doplataSwietoProc: 50, dietaDzienna: 0 } },
+    REINIGUNG: { pl: 'Sprzątanie', de: 'Reinigung', en: 'Cleaning', it: 'Pulizia', ru: 'Уборка',
+      opis: { pl: 'Firmy sprzątające (Szwajcaria niemiecka). Od 50 lat i 5 lat w firmie: 25 dni urlopu – zmień w „Umowie”.', de: 'Reinigungsbranche Deutschschweiz. Ab 50 und 5 Dienstjahren: 25 Ferientage – unter „Vertrag“ ändern.', en: "Cleaning (German-speaking CH). From 50 with 5 years' service: 25 days' holiday – change in “Contract”.", it: 'Pulizia (Svizzera tedesca). Da 50 anni e 5 di servizio: 25 giorni di ferie – cambia in «Contratto».', ru: 'Уборка (немецкая Швейцария). С 50 лет и 5 лет стажа: 25 дней отпуска – измените в «Договоре».' },
+      zrodlo: 'GAV Reinigungsbranche Deutschschweiz 2026–2029 (art. 5.2, 6, 7.2, 13, 14.2, 15)', urlop: w => w < 20 ? 25 : 20,
+      p: { godzinyUmowneTydzien: 42, limitUstawowyTydzien: 50, trzynastka: true, nadgodzinyRoczneLgav: false, progBezDoplatyTydzien: 0, doplataUeberstundenProc: 25, doplataNocProc: 25, doplataNiedzielaProc: 50, doplataSwietoProc: 50, dietaDzienna: 16 } },
+    TEMPORAER: { pl: 'Praca tymczasowa (agencja)', de: 'Temporärarbeit', en: 'Temporary work (agency)', it: 'Lavoro interinale', ru: 'Временная работа (агентство)',
+      opis: { pl: 'Agencja pracy. Pracujesz np. na budowie? Wybierz tamtą branżę – jej GAV ma pierwszeństwo.', de: 'Temporärbüro. Arbeitest du z. B. auf dem Bau? Wähle diese Branche – ihr GAV geht vor.', en: 'Staffing agency. Working e.g. in construction? Choose that sector – its CLA takes precedence.', it: 'Agenzia interinale. Lavori ad es. in edilizia? Scegli quel settore – il suo CCL ha la precedenza.', ru: 'Агентство. Работаете, напр., на стройке? Выберите ту отрасль – её договор главнее.' },
+      zrodlo: 'GAV Personalverleih 2024–2027 (art. 3, 12, 13, 18, 25)', urlop: w => (w < 20 || w >= 50) ? 25 : 20,
+      p: { godzinyUmowneTydzien: 42, limitUstawowyTydzien: 50, trzynastka: true, nadgodzinyRoczneLgav: false, progBezDoplatyTydzien: 3, doplataUeberstundenProc: 25, doplataNocProc: 25, doplataNiedzielaProc: 50, doplataSwietoProc: 50, dietaDzienna: 0 } },
+    BEZ_GAV: { pl: 'Inna branża / bez GAV', de: 'Andere / ohne GAV', en: 'Other / no CLA', it: 'Altro / senza CCL', ru: 'Другое / без договора',
+      opis: { pl: 'Sklepy, biura i wszystko inne – samo prawo pracy (OR, ArG)', de: 'Detailhandel, Büro und alles andere – nur Gesetz (OR, ArG)', en: 'Shops, offices and everything else – law only (OR, ArG)', it: 'Negozi, uffici e altro – solo legge (CO, LL)', ru: 'Магазины, офисы и всё остальное – только закон' },
+      zrodlo: 'OR art. 321c, 329a, 329d; ArG art. 9, 12–13, 17b, 19', urlop: w => w < 20 ? 25 : 20,
+      p: { godzinyUmowneTydzien: 42, limitUstawowyTydzien: 45, trzynastka: false, nadgodzinyRoczneLgav: false, progBezDoplatyTydzien: 0, doplataUeberstundenProc: 25, doplataNocProc: 25, doplataNiedzielaProc: 50, doplataSwietoProc: 50, dietaDzienna: 0 } },
+  };
+  /** Gotowy profil branży (jak Branza.profil w Kotlinie). */
+  function profilBranzy(id, wiek = 35, stawka = 0, kanton = 'ZH') {
+    const b = BRANZE[id] || BRANZE.BEZ_GAV;
+    return profil(Object.assign({}, id === 'METALL' ? {} : { progBezDoplatyTydzien: 0, warsztat: null }, b.p,
+      { nazwa: b.pl, branza: BRANZE[id] ? id : 'BEZ_GAV', stawkaGodzinowa: stawka, kanton, dniUrlopu: b.urlop(wiek) }));
+  }
+
+  global.GodzinyCH = { D, J, RODZAJE, MIEJSCA, PROFIL_DOMYSLNY, profil, BRANZE, profilBranzy, wpis, Swieta, Geo, Kalkulator: K };
 })(typeof window !== 'undefined' ? window : globalThis);

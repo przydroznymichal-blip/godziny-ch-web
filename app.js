@@ -2,7 +2,7 @@
  * Format danych i kopii zapasowej = taki sam jak w aplikacji Android (można przenosić dane między telefonami). */
 (function () {
   'use strict';
-  const { D, RODZAJE, MIEJSCA, profil: mkProfil, wpis: mkWpis, Swieta, Geo, Kalkulator: K } = window.GodzinyCH;
+  const { D, RODZAJE, MIEJSCA, profil: mkProfil, wpis: mkWpis, Swieta, Geo, Kalkulator: K, BRANZE, profilBranzy } = window.GodzinyCH;
 
   // ---------- język ----------
   const LS = (() => {
@@ -77,7 +77,7 @@
     profil() {
       const o = M.profilJson(); if (!o) return mkProfil({});
       try {
-        return mkProfil({ nazwa: o.nazwa, godzinyUmowneTydzien: o.umowa, dniRoboczeTydzien: o.dni, limitUstawowyTydzien: o.limit, stawkaGodzinowa: o.stawka,
+        return mkProfil({ nazwa: o.nazwa, branza: o.branza || 'METALL', progBezDoplatyTydzien: o.progBez ?? 0, godzinyUmowneTydzien: o.umowa, dniRoboczeTydzien: o.dni, limitUstawowyTydzien: o.limit, stawkaGodzinowa: o.stawka,
           doplataUeberstundenProc: o.dUst, doplataUeberzeitProc: o.dUz, doplataNocProc: o.dNoc, doplataNiedzielaProc: o.dNd, doplataSwietoProc: o.dSw,
           dniUrlopu: o.urlop, trzynastka: o.trzynastka, kanton: o.kanton, warsztat: o.wLat != null ? { lat: o.wLat, lon: o.wLon } : null,
           progDelegacjiKm: o.prog, dietaDzienna: o.dieta, wspolczynnikDrogi: o.wsp ?? 1.25, dojazdDoWarsztatuMin: o.dojazd ?? 0,
@@ -85,7 +85,7 @@
       } catch (e) { return mkProfil({}); }
     },
     zapiszProfil(p) {
-      const o = { nazwa: p.nazwa, umowa: p.godzinyUmowneTydzien, dni: p.dniRoboczeTydzien, limit: p.limitUstawowyTydzien, stawka: p.stawkaGodzinowa,
+      const o = { nazwa: p.nazwa, branza: p.branza, progBez: p.progBezDoplatyTydzien, umowa: p.godzinyUmowneTydzien, dni: p.dniRoboczeTydzien, limit: p.limitUstawowyTydzien, stawka: p.stawkaGodzinowa,
         dUst: p.doplataUeberstundenProc, dUz: p.doplataUeberzeitProc, dNoc: p.doplataNocProc, dNd: p.doplataNiedzielaProc, dSw: p.doplataSwietoProc,
         urlop: p.dniUrlopu, trzynastka: p.trzynastka, kanton: p.kanton, prog: p.progDelegacjiKm, dieta: p.dietaDzienna, wsp: p.wspolczynnikDrogi,
         dojazd: p.dojazdDoWarsztatuMin, lgav: p.nadgodzinyRoczneLgav, limitBez: p.limitWyplatyBezDoplaty };
@@ -183,8 +183,40 @@
   const $ = s => document.querySelector(s);
   let zakladka = ls.get('zakladka', 0), ym = [new Date().getFullYear(), new Date().getMonth() + 1], komunikat = '', wyplacono = '';
   if (!Number.isInteger(zakladka) || zakladka < 0 || zakladka > 3) zakladka = 0;
+  // ----- START w 3 krokach: branża → wiek → stawka (gdy brak profilu albo „Zmień branżę”) -----
+  const st = { krok: 1, branza: null, wiek: '', stawka: '' };
+  const startPotrzebny = () => ls.get('zmienBranze', false) || (!ls.get('startGotowy', false) && !M.profilJson());
+  function ekranStart() {
+    const nb = id => BRANZE[id][j] || BRANZE[id].en;
+    let x = `<p class="c szary">${t(`Krok ${st.krok} z 3`, `Schritt ${st.krok} von 3`, `Step ${st.krok} of 3`, `Passo ${st.krok} di 3`)}</p>`;
+    if (st.krok === 1) {
+      x += `<h2 class="c">${t('W jakiej branży pracujesz?', 'In welcher Branche arbeitest du?', 'What sector do you work in?', 'In quale settore lavori?')}</h2>` +
+        Object.keys(BRANZE).map(id => `<button class="karta-wybor" data-a="stBranza" data-v="${id}"><b>${esc(nb(id))}</b><br><span class="maly szary">${esc(BRANZE[id].opis[j] || BRANZE[id].opis.en)}</span></button>`).join('') +
+        `<p class="maly szary">${t('Nie wiesz? Wybierz „Inna branża” – zawsze obowiązuje co najmniej prawo pracy.', 'Unsicher? Wähle „Andere“ – das Arbeitsgesetz gilt immer.', 'Not sure? Choose “Other” – labour law always applies.', 'Non sai? Scegli «Altro» – la legge sul lavoro vale sempre.')}</p>`;
+    } else if (st.krok === 2) {
+      x += `<h2 class="c">${t('Ile masz lat?', 'Wie alt bist du?', 'How old are you?', 'Quanti anni hai?')}</h2>
+        <p class="c szary">${t('Od wieku zależy, ile dni urlopu ci się należy.', 'Vom Alter hängt ab, wie viele Ferientage dir zustehen.', 'Your age decides how many days of holiday you get.', "Dall'età dipende quanti giorni di ferie ti spettano.")}</p>
+        <input id="stWiek" inputmode="numeric" value="${esc(st.wiek)}" placeholder="${t('Wiek (lata)', 'Alter (Jahre)', 'Age (years)', 'Età (anni)')}">
+        <button class="wielki ziel" data-a="stWiek">${t('Dalej', 'Weiter', 'Next', 'Avanti')}</button>
+        <button class="tekst" data-a="stWstecz">${t('← Wstecz', '← Zurück', '← Back', '← Indietro')}</button>`;
+    } else {
+      const p = profilBranzy(st.branza, +st.wiek || 35, parseFloat(String(st.stawka).replace(',', '.')) || 0);
+      x += `<h2 class="c">${t('Ile zarabiasz na godzinę?', 'Wie viel verdienst du pro Stunde?', 'How much do you earn per hour?', "Quanto guadagni all'ora?")}</h2>
+        <p class="c szary">${t('Stawka brutto z umowy albo paska wypłaty, bez dodatków. Możesz pominąć i wpisać później.', 'Bruttolohn pro Stunde laut Vertrag oder Lohnabrechnung, ohne Zuschläge. Kann später ergänzt werden.', 'Gross hourly rate from your contract or payslip, without extras. You can skip this and add it later.', 'Paga oraria lorda dal contratto o dalla busta paga, senza supplementi. Puoi saltare e inserirla dopo.')}</p>
+        <input id="stStawka" inputmode="decimal" value="${esc(st.stawka)}" placeholder="CHF / h">
+        <div class="karta"><b>${esc(nb(st.branza))}</b><br>${t('Tydzień pracy: ', 'Wochenarbeitszeit: ', 'Working week: ', 'Settimana lavorativa: ')}${p.godzinyUmowneTydzien.toFixed(1)} h<br>
+        ${t('Urlop: ', 'Ferien: ', 'Holiday: ', 'Ferie: ')}${p.dniUrlopu} ${t('dni', 'Tage', 'days', 'giorni')}<br>
+        ${t('13. pensja: ', '13. Monatslohn: ', '13th salary: ', '13a mensilità: ')}${p.trzynastka ? t('tak', 'ja', 'yes', 'sì') : t('nie', 'nein', 'no', 'no')}<br>
+        <span class="maly szary">${t('Źródło: ', 'Quelle: ', 'Source: ', 'Fonte: ')}${esc(BRANZE[st.branza].zrodlo)}</span></div>
+        <button class="wielki ziel" data-a="stGotowe">${t('Gotowe – zaczynamy', "Fertig – los geht's", "Done – let's start", 'Fatto – iniziamo')}</button>
+        <button class="tekst" data-a="stWstecz">${t('← Wstecz', '← Zurück', '← Back', '← Indietro')}</button>
+        <p class="maly szary">${t('Wszystko zmienisz później w zakładce „Umowa”.', 'Alles später unter „Vertrag“ änderbar.', 'You can change everything later in the “Contract” tab.', 'Potrai cambiare tutto più tardi in «Contratto».')}</p>`;
+    }
+    return x;
+  }
   function render() {
     document.documentElement.lang = j;
+    if (startPotrzebny()) { $('#nav').innerHTML = ''; $('#ekran').innerHTML = ekranStart(); return; }
     const tabs = [['⏱', t('Dziś', 'Heute', 'Today', 'Oggi')], ['📋', t('Dziennik', 'Journal', 'Log', 'Diario')], ['📅', t('Miesiąc', 'Monat', 'Month', 'Mese')], ['⚙︎', t('Umowa', 'Vertrag', 'Contract', 'Contratto')]];
     $('#nav').innerHTML = tabs.map((x, i) => `<button class="${i === zakladka ? 'akt' : ''}" data-tab="${i}"><span>${x[0]}</span>${esc(x[1])}</button>`).join('');
     $('#ekran').innerHTML = [ekranDzis, ekranDziennik, ekranMiesiac, ekranUmowa][zakladka]();
@@ -363,7 +395,8 @@
       ${P('pDieta', t('Mittagszulage CHF / dzień', 'Mittagszulage CHF / Tag', 'Lunch allowance CHF / day', 'Indennità pranzo CHF / giorno'), p.dietaDzienna, 'LGAV 2024–2027: CHF 18.–')}
       ${P('pDojazd', t('Zwykły dojazd dom → warsztat (min, w jedną stronę)', 'Normaler Arbeitsweg Wohnort → Werkstatt (Min., einfach)', 'Normal commute home → workshop (min, one way)', 'Tragitto normale casa → officina (min, sola andata)'), p.dojazdDoWarsztatuMin, 'LGAV art. 25.2')}
       <button class="szeroki" data-a="zapiszProfil">${t('ZAPISZ', 'SPEICHERN', 'SAVE', 'SALVA')}</button>
-      <button class="tekst" data-a="domyslny">${t('Przywróć domyślne (Metallbau LGAV)', 'Standard wiederherstellen (Metallbau LGAV)', 'Restore defaults (Metallbau LGAV)', 'Ripristina predefiniti (Metallbau CCL)')}</button>
+      <button class="szeroki" data-a="zmienBranze">${t('Zmień branżę (od nowa: branża, wiek, stawka)', 'Branche ändern (neu: Branche, Alter, Lohn)', 'Change sector (again: sector, age, rate)', 'Cambia settore (di nuovo: settore, età, paga)')}</button>
+      ${BRANZE[p.branza] ? `<p class="maly szary">${t('Branża: ', 'Branche: ', 'Sector: ', 'Settore: ')}${esc(BRANZE[p.branza][j] || BRANZE[p.branza].en)} • ${esc(BRANZE[p.branza].zrodlo)}</p>` : ''}
       ${komunikat ? `<p class="${komunikat[0] === '!' ? 'czer' : 'ziel'}">${esc(komunikat.replace(/^!/, ''))}</p>` : ''}<hr>
       <b>${t('Kopia zapasowa', 'Datensicherung', 'Backup', 'Backup')}</b><p class="maly szary">${t('Ten sam format co w aplikacji Android – możesz przenieść dane między telefonami.', 'Gleiches Format wie die Android-App – Daten lassen sich zwischen Telefonen übertragen.', 'Same format as the Android app – you can move data between phones.', "Stesso formato dell'app Android – puoi trasferire i dati tra telefoni.")}</p>
       <div class="dwa"><button class="obrys" data-a="eksport">${t('Zapisz kopię', 'Sichern', 'Save backup', 'Salva backup')}</button><label class="obrys plik">${t('Wczytaj kopię', 'Wiederherstellen', 'Load backup', 'Carica backup')}<input type="file" id="plik" accept="application/json,.json"></label></div>
@@ -380,6 +413,16 @@
   // ---------- akcje ----------
   async function akcja(a, v) {
     const p = M.profil();
+    if (a === 'stBranza') { if (!BRANZE[v]) return; st.branza = v; st.krok = 2; render(); window.scrollTo(0, 0); return; }
+    if (a === 'stWiek') { const w = parseInt($('#stWiek').value, 10); if (!(w >= 14 && w <= 80)) { alert(t('Wpisz wiek 14–80', 'Alter 14–80 eingeben', 'Enter an age of 14–80', "Inserisci un'età tra 14 e 80")); return; } st.wiek = String(w); st.krok = 3; render(); return; }
+    if (a === 'stWstecz') { if (st.krok === 3) st.stawka = $('#stStawka').value; st.krok = Math.max(1, st.krok - 1); render(); return; }
+    if (a === 'stGotowe') {
+      st.stawka = $('#stStawka').value;
+      const np = profilBranzy(st.branza, +st.wiek || 35, parseFloat(String(st.stawka).replace(',', '.')) || 0, p.kanton || 'ZH');
+      if (p.warsztat) np.warsztat = p.warsztat;
+      M.zapiszProfil(np); ls.set('startGotowy', true); ls.set('zmienBranze', false); st.krok = 1; zakladka = 0; komunikat = ''; render(); window.scrollTo(0, 0); return;
+    }
+    if (a === 'zmienBranze') { ls.set('zmienBranze', true); st.krok = 1; render(); window.scrollTo(0, 0); return; }
     if (a === 'jezyk') { if (!LANGUAGES.includes(v)) return; j = v; ls.set('jezyk', v); komunikat = ''; render(); }
     else if (a === 'miejsce') { miejsceWybor = v; render(); }
     else if (a === 'start') {
@@ -437,7 +480,7 @@
     else if (a === 'zapiszProfil') {
       const n = id => { const v = parseFloat(String($('#' + id).value).replace(',', '.')); return isNaN(v) ? 0 : v; };
       try {
-        const np = mkProfil({ nazwa: $('#pNazwa').value, godzinyUmowneTydzien: n('pUmowa'), dniRoboczeTydzien: Math.round(n('pDni')) || 5, limitUstawowyTydzien: +$('#pLimit').value,
+        const np = mkProfil({ nazwa: $('#pNazwa').value, branza: p.branza, progBezDoplatyTydzien: p.progBezDoplatyTydzien, godzinyUmowneTydzien: n('pUmowa'), dniRoboczeTydzien: Math.round(n('pDni')) || 5, limitUstawowyTydzien: +$('#pLimit').value,
           stawkaGodzinowa: n('pStawka'), nadgodzinyRoczneLgav: $('#pLgav').checked, doplataUeberstundenProc: n('pUst'), doplataUeberzeitProc: n('pUz'), doplataNocProc: n('pNoc'),
           doplataNiedzielaProc: n('pNd'), doplataSwietoProc: n('pSw'), dniUrlopu: Math.round(n('pUrlop')), trzynastka: $('#p13').checked, kanton: $('#pKanton').value.toUpperCase().slice(0, 2) || 'ZH',
           warsztat: p.warsztat, progDelegacjiKm: n('pProg'), dietaDzienna: n('pDieta'), dojazdDoWarsztatuMin: Math.round(n('pDojazd')), wspolczynnikDrogi: p.wspolczynnikDrogi });
